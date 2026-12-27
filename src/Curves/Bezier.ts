@@ -1,118 +1,53 @@
-type ControlPoint =
-    [number, number] |
-    [number, number, number] |
-    [number, number, number, number]
+import {vec3} from "gl-matrix";
+import type {Curve} from "./Curve.ts";
 
-type Segments = ControlPoint[][]
+export class Bezier implements Curve {
+    private readonly segments: vec3[][];
 
-export class Bezier {
-
-    private segments: Segments;
-
-    constructor(segments: Segments) {
+    constructor(segments: vec3[][]) {
         this.segments = segments;
     }
 
-
-
-    getPointAt(u: number) {
-        const segmentCount = this.segments.length;
-
-        if (u < 0 || u > 1) {
-            throw new Error("Parameter must be between 0 and 1");
-        }
-
-        const t = u === 1 ? 1 : u * segmentCount - Math.floor(u * segmentCount);
-
-        const segmentIndex = Math.min(
-            Math.floor(segmentCount * u),
-            segmentCount - 1
-        );
-
-        return this.evaluateBezier(this.segments[segmentIndex], t)
+    // Global u in [0,1] -> segment control points and local t.
+    private locate(u: number) {
+        if (u < 0 || u > 1) throw new Error("Parameter must be between 0 and 1");
+        const count = this.segments.length;
+        const index = Math.min(Math.floor(u * count), count - 1);
+        return {cps: this.segments[index], t: u === 1 ? 1 : u * count - index};
     }
 
-    private evaluateBezier(cps: number[][], t: number) {
-        const work = cps.map(p => [...p]);
-
+    // De Casteljau
+    private evaluate(cps: vec3[], t: number): vec3 {
+        const work = cps.map(p => [p[0], p[1], p[2]] as [number, number, number]);
         for (let k = 1; k < work.length; k++) {
             for (let i = 0; i < work.length - k; i++) {
-                for (let d = 0; d < work[0].length; d++) {
-                    work[i][d] =
-                        (1 - t) * work[i][d] +
-                        t * work[i + 1][d];
-                }
+                vec3.lerp(work[i], work[i], work[i + 1], t);
             }
         }
-
         return work[0];
     }
 
-    getDerivative(u: number, derivativeLevel: number = 1) {
-        const segmentCount = this.segments.length;
-
-        if (u < 0 || u > 1) {
-            throw new Error("Parameter must be between 0 and 1");
-        }
-
-        if (!Number.isInteger(derivativeLevel) || derivativeLevel < 0) {
-            throw new Error("Invalid derivative level");
-        }
-
-        const segmentIndex = Math.min(
-            Math.floor(u * segmentCount),
-            segmentCount - 1
-        );
-
-        const t = u === 1
-            ? 1
-            : u * segmentCount - segmentIndex;
-
-        const cps = this.segments[segmentIndex];
-
-        const degree = cps.length - 1;
-        const dim = cps[0].length;
-
-        if (derivativeLevel === 0) {
-            return this.evaluateBezier(
-                cps.map(p => [...p]),
-                t
-            );
-        }
-
-        if (derivativeLevel > degree) {
-            return Array(dim).fill(0);
-        }
-
-        // Copy control points so we don't mutate the original.
-        let current: number[][] = cps.map(p => [...p]);
-
-        // Repeatedly calculate derivative control points.
-        for (let k = 0; k < derivativeLevel; k++) {
-            const next: number[][] = [];
-
-            for (let i = 0; i < current.length - 1; i++) {
-                const point: number[] = [];
-
-                for (let d = 0; d < dim; d++) {
-                    point[d] =
-                        (degree - k) *
-                        (current[i + 1][d] - current[i][d]);
-                }
-
-                next.push(point);
-            }
-
-            current = next;
-        }
-
-        // Evaluate the reduced-degree Bezier curve.
-        const result = this.evaluateBezier(current, t);
-
-        // Convert from local t derivatives to global u derivatives.
-        const scale = Math.pow(segmentCount, derivativeLevel);
-
-        return result.map(value => value * scale);
+    getPointAt(u: number) {
+        const {cps, t} = this.locate(u);
+        return this.evaluate(cps, t);
     }
 
+    getDerivative(u: number, level: 1 | 2): vec3 {
+        const {cps, t} = this.locate(u);
+        const degree = cps.length - 1;
+        if (level > degree) return [0, 0, 0];
+
+        let current = cps;
+        for (let k = 0; k < level; k++) {
+            current = current.slice(1).map((next, i) => {
+                const d: vec3 = [0, 0, 0];
+                vec3.sub(d, next, current[i]);
+                return vec3.scale(d, d, degree - k);
+            });
+        }
+
+        // local t derivative -> global u derivative
+        const out = this.evaluate(current, t);
+        return vec3.scale(out, out, Math.pow(this.segments.length, level));
+    }
 }

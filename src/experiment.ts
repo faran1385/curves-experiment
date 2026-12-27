@@ -32,7 +32,7 @@ export async function createCurvesExperiment(canvas: HTMLCanvasElement, guiConta
     let curves: CurveObj[] = [];
 
     const params = {
-        file: "florus.swp", curve: -1, degree: 3, segments: 1000, radius: 1, // curve -1 = all
+        file: "florus.swp", index: 0, degree: 3, segments: 1000, radius: 1,
         surface: "tube", tubeRadius: 0.01, sides: 12, slices: 48,
         showFrames: true, frameCount: 40, frameLength: 0.15,
         tangent: "#ff0000", normal: "#00ff00", binormal: "#0000ff",
@@ -90,7 +90,7 @@ export async function createCurvesExperiment(canvas: HTMLCanvasElement, guiConta
     };
 
     const makeCurve = (c: CurveObj) => {
-        if (c.type === "circ") return new Circle(params.curve < 0 ? c.radius : params.radius);
+        if (c.type === "circ") return new Circle(params.radius);
         const points = c.cps.map((p): vec3 => [p.x, p.y, p.z]);
         return c.type.startsWith("bsp")
             ? new BSpline(Math.min(params.degree, points.length - 1), points)
@@ -98,22 +98,19 @@ export async function createCurvesExperiment(canvas: HTMLCanvasElement, guiConta
     };
 
     function rebuild() {
-        const visible = params.curve < 0 ? curves : [curves[params.curve]];
-        const sampled = visible.map(c => sampleFrames(makeCurve(c), params.segments));
+        if (!curves.length) return;
+        const frames = sampleFrames(makeCurve(curves[params.index]), params.segments);
 
         surfaceMesh?.buffer.destroy();
         frameMesh?.buffer.destroy();
-        const surfaces = params.surface === "none" ? [] : sampled.map(frames => params.surface === "tube"
+        surfaceMesh = params.surface === "none" ? null : upload(params.surface === "tube"
             ? generalizedCylinder(frames, params.sides, params.tubeRadius)
             : surfaceRevolution(frames, params.slices));
-        const merged = new Float32Array(surfaces.reduce((n, s) => n + s.length, 0));
-        surfaces.reduce((offset, s) => (merged.set(s, offset), offset + s.length), 0);
-        surfaceMesh = upload(merged);
 
         const verts: number[] = [];
         const colors = [params.tangent, params.normal, params.binormal].map(rgb);
         const stride = Math.max(1, Math.floor(params.segments / params.frameCount));
-        for (const frames of sampled) for (let i = 0; params.showFrames && i <= params.segments; i += stride) {
+        for (let i = 0; params.showFrames && i <= params.segments; i += stride) {
             const {P, T, N, B} = frames[i];
             [T, N, B].forEach((axis, k) => {
                 const end = vec3.scaleAndAdd([0, 0, 0], P, axis, params.frameLength);
@@ -141,23 +138,20 @@ export async function createCurvesExperiment(canvas: HTMLCanvasElement, guiConta
     function buildCurveFolder() {
         curveFolder?.destroy();
         const folder = curveFolder = gui.addFolder("Curve");
-        const options = {
-            all: -1,
-            ...Object.fromEntries(curves.map((c, i) => [`${i}: ${c.name} (${c.type})`, i])),
-        };
-        folder.add(params, "curve", options).onChange(selectCurve);
+        folder.add(params, "index", 0, curves.length - 1, 1).onChange(selectCurve);
         folder.add(params, "segments", 8, 2000, 1).onChange(rebuild);
-        const visible = params.curve < 0 ? curves : [curves[params.curve]];
-        const maxDegree = Math.max(0, ...visible.map(c =>
-            c.type !== "circ" && c.type.startsWith("bsp") ? Math.min(5, c.cps.length - 1) : 0));
-        if (maxDegree) folder.add(params, "degree", 1, maxDegree, 1).onChange(rebuild);
-        const c = curves[params.curve];
-        if (c?.type === "circ") folder.add(params, "radius", 0.05, 3).onChange(rebuild);
+        const c = curves[params.index];
+        if (c.type === "circ") {
+            folder.add(params, "radius", 0.05, 3).onChange(rebuild);
+        } else if (c.type.startsWith("bsp")) {
+            folder.add(params, "degree", 1, Math.min(5, c.cps.length - 1), 1).onChange(rebuild);
+        }
     }
 
     function selectCurve() {
-        const c = curves[params.curve];
-        if (c?.type === "circ") params.radius = c.radius;
+        const c = curves[params.index];
+        if (c.type === "circ") params.radius = c.radius;
+        else params.degree = Math.min(3, c.cps.length - 1);
         buildCurveFolder();
         rebuild();
     }
@@ -169,8 +163,7 @@ export async function createCurvesExperiment(canvas: HTMLCanvasElement, guiConta
             const next = await fetchCurves(params.file);
             if (id !== request) return; // a newer selection won
             curves = next;
-            params.curve = -1;
-            params.degree = 3;
+            params.index = 0;
             selectCurve();
             gui.title("Curves");
         } catch (error) {

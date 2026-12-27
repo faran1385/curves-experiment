@@ -14,7 +14,7 @@ import type {CurveObj} from "./swp-types.ts";
 
 // Expected in public/swp/
 const SWP_FILES = [
-    "circles.swp", "core.swp.swp", "flircle.swp", "florus.swp", "gentorus.swp",
+    "circles.swp", "core.swp", "flircle.swp", "florus.swp", "gentorus.swp",
     "norm.swp", "tor.swp", "weird.swp", "weirder.swp", "wineglass.swp",
 ];
 
@@ -138,7 +138,8 @@ export async function createCurvesExperiment(canvas: HTMLCanvasElement, guiConta
     function buildCurveFolder() {
         curveFolder?.destroy();
         const folder = curveFolder = gui.addFolder("Curve");
-        folder.add(params, "index", 0, curves.length - 1, 1).onChange(selectCurve);
+        const options = Object.fromEntries(curves.map((_, i) => [`curve ${i}`, i]));
+        folder.add(params, "index", options).name("curve").onChange(selectCurve);
         folder.add(params, "segments", 8, 2000, 1).onChange(rebuild);
         const c = curves[params.index];
         if (c.type === "circ") {

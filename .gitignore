@@ -21,7 +21,4 @@ dist-ssr
 *.ntvs*
 *.njsproj
 *.sln
-*.sw?
 
-# .swp curve files are not Vim swap files
-!public/swp/*.swp

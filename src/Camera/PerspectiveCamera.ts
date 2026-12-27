@@ -46,6 +46,6 @@ export class PerspectiveCamera extends Camera {
     }
 
     protected updateProjectionMatrix(out: Float32Array): void {
-        mat4.perspective(out, this.fovY,this.aspect, this.near, this.far);
+        mat4.perspective(out, this.fovY * Math.PI / 180, this.aspect, this.near, this.far);
     }
 }

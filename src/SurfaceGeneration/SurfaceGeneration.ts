@@ -1,150 +1,55 @@
 import {vec3} from "gl-matrix";
+import type {Frame} from "../Curves/frames.ts";
 
-export class SurfaceGeneration {
-    constructor() {
-    }
+type Vertex = [position: vec3, normal: vec3];
 
+// rows = along the sweep, cols = around (periodic)
+function build(rows: number, cols: number, place: (out: vec3, i: number, j: number) => void) {
+    const grid: Vertex[][] = Array.from({length: rows + 1}, (_, i) =>
+        Array.from({length: cols}, (_, j): Vertex => {
+            const position = vec3.create();
+            place(position, i, j);
+            return [position, vec3.create()];
+        }));
 
-    private generateTriangles(profileSamples: [vec3, vec3][][], sampleAlong: number, samples: number) {
-        const vertexData: number[] = [];
-
-        for (let i = 0; i < sampleAlong; i++) {
-            for (let j = 0; j < samples; j++) {
-
-                const nextJ = (j + 1) % samples;
-
-                const a = profileSamples[i][j][0];
-                const b = profileSamples[i][nextJ][0];
-                const c = profileSamples[i + 1][j][0];
-                const d = profileSamples[i + 1][nextJ][0];
-
-                const na = profileSamples[i][j][1];
-                const nb = profileSamples[i][nextJ][1];
-                const nc = profileSamples[i + 1][j][1];
-                const nd = profileSamples[i + 1][nextJ][1];
-
-                vertexData.push(...a, ...na, ...d, ...nd, ...b, ...nb);
-                vertexData.push(...a, ...na, ...c, ...nc, ...d, ...nd);
-            }
-        }
-
-        return vertexData;
-    }
-
-    private generateNormals(profileSamples: [vec3, vec3][][], sampleAlong: number, samples: number) {
-        for (let i = 0; i <= sampleAlong; i++) {
-            for (let j = 0; j < samples; j++) {
-
-                // Tangent along the sweep curve
-                let t1: vec3;
-
-                if (i === sampleAlong) {
-                    t1 = vec3.sub(
-                        vec3.create(),
-                        profileSamples[i][j][0],
-                        profileSamples[i - 1][j][0]
-                    );
-                } else {
-                    t1 = vec3.sub(
-                        vec3.create(),
-                        profileSamples[i + 1][j][0],
-                        profileSamples[i][j][0]
-                    );
-                }
-
-                vec3.normalize(t1, t1);
-
-                // Tangent around the circle (periodic)
-                const nextJ = (j + 1) % samples;
-                const prevJ = (j - 1 + samples) % samples;
-
-                const t2 = vec3.sub(
-                    vec3.create(),
-                    profileSamples[i][nextJ][0],
-                    profileSamples[i][prevJ][0]
-                );
-
-                vec3.normalize(t2, t2);
-
-                // Surface normal
-                vec3.cross(
-                    profileSamples[i][j][1],
-                    t1,
-                    t2
-                );
-
-                vec3.normalize(
-                    profileSamples[i][j][1],
-                    profileSamples[i][j][1]
-                );
-            }
+    const t1 = vec3.create(), t2 = vec3.create();
+    for (let i = 0; i <= rows; i++) {
+        for (let j = 0; j < cols; j++) {
+            const [a, b] = i === rows ? [i - 1, i] : [i, i + 1];
+            vec3.normalize(t1, vec3.sub(t1, grid[b][j][0], grid[a][j][0]));
+            vec3.normalize(t2, vec3.sub(t2, grid[i][(j + 1) % cols][0], grid[i][(j - 1 + cols) % cols][0]));
+            const normal = grid[i][j][1];
+            vec3.normalize(normal, vec3.cross(normal, t1, t2));
         }
     }
 
-    surfaceRevolution(frames: { P: vec3; T: vec3; N: vec3; B: vec3 }[], sampleAlong: number, samples: number) {
-        const profileSamples: [vec3, vec3][][] = [];
-
-        for (let i = 0; i <= sampleAlong; i++) {
-            const P = frames[i].P;
-
-            const dataSamples: [vec3, vec3][] = [];
-
-            for (let j = 0; j <= samples; j++) {
-                const theta = (j / samples) * Math.PI * 2;
-
-                const x = P[0] * Math.cos(theta);
-                const y = P[1];
-                const z = -P[0] * Math.sin(theta);
-
-                dataSamples.push([vec3.fromValues(x, y, z), vec3.create()]);
-            }
-
-            profileSamples.push(dataSamples);
+    const data: number[] = [];
+    const push = (...verts: Vertex[]) => verts.forEach(([p, n]) => data.push(p[0], p[1], p[2], n[0], n[1], n[2]));
+    for (let i = 0; i < rows; i++) {
+        for (let j = 0; j < cols; j++) {
+            const next = (j + 1) % cols;
+            const a = grid[i][j], b = grid[i][next], c = grid[i + 1][j], d = grid[i + 1][next];
+            push(a, d, b, a, c, d);
         }
-
-        this.generateNormals(profileSamples, sampleAlong, samples);
-        return this.generateTriangles(profileSamples, sampleAlong, samples);
     }
+    return new Float32Array(data);
+}
 
+export function surfaceRevolution(frames: Frame[], slices: number) {
+    return build(frames.length - 1, slices, (out, i, j) => {
+        const P = frames[i].P;
+        const theta = (j / slices) * Math.PI * 2;
+        vec3.set(out, P[0] * Math.cos(theta), P[1], -P[0] * Math.sin(theta));
+    });
+}
 
-    generalizedCylinder(frames: {
-        P: vec3;
-        T: vec3;
-        N: vec3;
-        B: vec3
-    }[], sampleAlong: number, circleCount: number, radius: number) {
-        const profileSamples: [vec3, vec3][][] = [];
-
-        for (let j = 0; j <= sampleAlong; j++) {
-            const samples: [vec3, vec3][] = [];
-
-            const V = frames[j].P;
-            const N = frames[j].N;
-            const B = frames[j].B;
-
-            for (let i = 0; i < circleCount; i++) {
-                const theta = (i / circleCount) * Math.PI * 2;
-
-                const x = radius * Math.cos(theta);
-                const y = radius * Math.sin(theta);
-
-                const position = vec3.add(
-                    vec3.create(),
-                    V,
-                    vec3.add(
-                        vec3.create(),
-                        vec3.scale(vec3.create(), N, x),
-                        vec3.scale(vec3.create(), B, y),
-                    )
-                );
-
-                samples.push([position, vec3.create()]);
-            }
-
-            profileSamples.push(samples);
-        }
-
-        this.generateNormals(profileSamples, sampleAlong, circleCount);
-        return this.generateTriangles(profileSamples, sampleAlong, circleCount);
-    }
+export function generalizedCylinder(frames: Frame[], sides: number, radius: number) {
+    const offset = vec3.create(), b = vec3.create();
+    return build(frames.length - 1, sides, (out, i, j) => {
+        const {P, N, B} = frames[i];
+        const theta = (j / sides) * Math.PI * 2;
+        vec3.scale(offset, N, radius * Math.cos(theta));
+        vec3.scale(b, B, radius * Math.sin(theta));
+        vec3.add(out, P, vec3.add(offset, offset, b));
+    });
 }

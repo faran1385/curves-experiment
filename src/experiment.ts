@@ -10,31 +10,33 @@ import {Circle} from "./Curves/Circle.ts";
 import {sampleFrames} from "./Curves/frames.ts";
 import {generalizedCylinder, surfaceRevolution} from "./SurfaceGeneration/SurfaceGeneration.ts";
 import {lineShader, litShader} from "./shaders.ts";
-import {SAMPLE_SWP} from "./sample.ts";
 import type {CurveObj} from "./swp-types.ts";
 
-async function loadDefaultSwp() {
-    try {
-        const res = await fetch(`${import.meta.env.BASE_URL}swp/florus.swp`);
-        const curves = parseSwp(await res.text()).curves; // throws if the server sent HTML
-        if (curves.length) return curves;
-    } catch { /* fall back to the built-in sample */ }
-    return parseSwp(SAMPLE_SWP).curves;
+// Expected in public/swp/
+const SWP_FILES = [
+    "circles.swp", "core.swp.swp", "flircle.swp", "florus.swp", "gentorus.swp",
+    "norm.swp", "tor.swp", "weird.swp", "weirder.swp", "wineglass.swp",
+];
+
+async function fetchCurves(file: string) {
+    const res = await fetch(`${import.meta.env.BASE_URL}swp/${file}`);
+    if (!res.ok) throw new Error(`${file}: HTTP ${res.status}`);
+    const {curves} = parseSwp(await res.text());
+    if (!curves.length) throw new Error(`${file}: no curves`);
+    return curves;
 }
 
 export async function createCurvesExperiment(canvas: HTMLCanvasElement, guiContainer?: HTMLElement) {
     const gpu = await WebGPUContext.create(canvas);
     const {device} = gpu;
-    let curves = await loadDefaultSwp();
+    let curves: CurveObj[] = [];
 
     const params = {
-        curve: 0, degree: 3, segments: 1000, radius: 1, point: 0,
+        file: "florus.swp", curve: -1, degree: 3, segments: 1000, radius: 1, // curve -1 = all
         surface: "tube", tubeRadius: 0.01, sides: 12, slices: 48,
         showFrames: true, frameCount: 40, frameLength: 0.15,
         tangent: "#ff0000", normal: "#00ff00", binormal: "#0000ff",
-        baseColor: "#cccccc", ambient: 0.1, background: "#0d0d14",
-        lightX: 2, lightY: 3, lightZ: 4, lightColor: "#ffffff", intensity: 1,
-        fov: 58.31, near: 0.1, far: 100000,
+        background: "#0d0d14",
     };
 
     const rgb = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
@@ -88,7 +90,7 @@ export async function createCurvesExperiment(canvas: HTMLCanvasElement, guiConta
     };
 
     const makeCurve = (c: CurveObj) => {
-        if (c.type === "circ") return new Circle(params.radius);
+        if (c.type === "circ") return new Circle(params.curve < 0 ? c.radius : params.radius);
         const points = c.cps.map((p): vec3 => [p.x, p.y, p.z]);
         return c.type.startsWith("bsp")
             ? new BSpline(Math.min(params.degree, points.length - 1), points)
@@ -96,18 +98,22 @@ export async function createCurvesExperiment(canvas: HTMLCanvasElement, guiConta
     };
 
     function rebuild() {
-        const frames = sampleFrames(makeCurve(curves[params.curve]), params.segments);
+        const visible = params.curve < 0 ? curves : [curves[params.curve]];
+        const sampled = visible.map(c => sampleFrames(makeCurve(c), params.segments));
 
         surfaceMesh?.buffer.destroy();
         frameMesh?.buffer.destroy();
-        surfaceMesh = params.surface === "none" ? null : upload(params.surface === "tube"
+        const surfaces = params.surface === "none" ? [] : sampled.map(frames => params.surface === "tube"
             ? generalizedCylinder(frames, params.sides, params.tubeRadius)
             : surfaceRevolution(frames, params.slices));
+        const merged = new Float32Array(surfaces.reduce((n, s) => n + s.length, 0));
+        surfaces.reduce((offset, s) => (merged.set(s, offset), offset + s.length), 0);
+        surfaceMesh = upload(merged);
 
         const verts: number[] = [];
         const colors = [params.tangent, params.normal, params.binormal].map(rgb);
         const stride = Math.max(1, Math.floor(params.segments / params.frameCount));
-        for (let i = 0; params.showFrames && i <= params.segments; i += stride) {
+        for (const frames of sampled) for (let i = 0; params.showFrames && i <= params.segments; i += stride) {
             const {P, T, N, B} = frames[i];
             [T, N, B].forEach((axis, k) => {
                 const end = vec3.scaleAndAdd([0, 0, 0], P, axis, params.frameLength);
@@ -117,19 +123,16 @@ export async function createCurvesExperiment(canvas: HTMLCanvasElement, guiConta
         frameMesh = upload(new Float32Array(verts));
     }
 
-    function updateLight() {
-        device.queue.writeBuffer(lightBuffer, 0, new Float32Array([
-            params.lightX, params.lightY, params.lightZ, 0,
-            ...rgb(params.lightColor), params.intensity,
-            ...rgb(params.baseColor), params.ambient,
-        ]));
-    }
+    device.queue.writeBuffer(lightBuffer, 0, new Float32Array([
+        2, 3, 4, 0,           // position
+        1, 1, 1, 1,           // color, intensity
+        0.8, 0.8, 0.8, 0.1,   // base color, ambient
+    ]));
 
     // ---- camera ----
-    const camera = new PerspectiveCamera(params.fov, 1, params.near, params.far);
+    const camera = new PerspectiveCamera(58.31, 1, 0.1, 100000);
     camera.setPosition(0, 0, 3);
     const controls = new OrbitControls(camera, canvas);
-    const updateLens = () => camera.setFov(params.fov).setNear(params.near).setFar(params.far);
 
     // ---- gui ----
     const gui = new GUI({title: "Curves", container: guiContainer});
@@ -138,64 +141,50 @@ export async function createCurvesExperiment(canvas: HTMLCanvasElement, guiConta
     function buildCurveFolder() {
         curveFolder?.destroy();
         const folder = curveFolder = gui.addFolder("Curve");
-        const c = curves[params.curve];
-        const options = Object.fromEntries(curves.map((x, i) => [`${i}: ${x.name} (${x.type})`, i]));
-        folder.add(params, "curve", options).name("curve").onChange(selectCurve);
-        folder.add(params, "segments", 8, 2000, 1).onChange(rebuild);
-        if (c.type === "circ") {
-            folder.add(params, "radius", 0.05, 3).onChange(rebuild);
-            return;
-        }
-        if (c.type.startsWith("bsp")) {
-            folder.add(params, "degree", 1, Math.min(5, c.cps.length - 1), 1).onChange(rebuild);
-        }
-        const points = folder.addFolder("Control points");
-        const indices = c.cps.map((_, i) => i);
-        let sliders: ReturnType<GUI["add"]>[] = [];
-        const showPoint = () => {
-            sliders.forEach(s => s.destroy());
-            sliders = (["x", "y", "z"] as const).map(k =>
-                points.add(c.cps[params.point], k).step(0.01).onChange(rebuild));
+        const options = {
+            all: -1,
+            ...Object.fromEntries(curves.map((c, i) => [`${i}: ${c.name} (${c.type})`, i])),
         };
-        points.add(params, "point", indices).onChange(showPoint);
-        showPoint();
+        folder.add(params, "curve", options).onChange(selectCurve);
+        folder.add(params, "segments", 8, 2000, 1).onChange(rebuild);
+        const visible = params.curve < 0 ? curves : [curves[params.curve]];
+        const maxDegree = Math.max(0, ...visible.map(c =>
+            c.type !== "circ" && c.type.startsWith("bsp") ? Math.min(5, c.cps.length - 1) : 0));
+        if (maxDegree) folder.add(params, "degree", 1, maxDegree, 1).onChange(rebuild);
+        const c = curves[params.curve];
+        if (c?.type === "circ") folder.add(params, "radius", 0.05, 3).onChange(rebuild);
     }
 
     function selectCurve() {
         const c = curves[params.curve];
-        params.point = 0;
-        params.degree = c.type === "circ" ? 3 : Math.min(3, c.cps.length - 1);
-        if (c.type === "circ") params.radius = c.radius;
+        if (c?.type === "circ") params.radius = c.radius;
         buildCurveFolder();
         rebuild();
     }
 
-    const fileInput = document.createElement("input");
-    fileInput.type = "file";
-    fileInput.accept = ".swp";
-    fileInput.onchange = async () => {
-        const file = fileInput.files?.[0];
-        if (!file) return;
+    let request = 0;
+    async function loadFile() {
+        const id = ++request;
         try {
-            const next = parseSwp(await file.text()).curves;
-            if (!next.length) throw new Error("No curves in this file");
+            const next = await fetchCurves(params.file);
+            if (id !== request) return; // a newer selection won
             curves = next;
-            params.curve = 0;
+            params.curve = -1;
+            params.degree = 3;
             selectCurve();
+            gui.title("Curves");
         } catch (error) {
             console.error(error);
-            gui.title(`Could not load ${file.name}`);
+            if (id === request) gui.title(`Could not load ${params.file}`);
         }
-        fileInput.value = "";
-    };
-    gui.add({load: () => fileInput.click()}, "load").name("Load .swp file");
+    }
+    gui.add(params, "file", SWP_FILES).onChange(loadFile);
 
     const surface = gui.addFolder("Surface");
     surface.add(params, "surface", ["tube", "revolution", "none"]).name("type").onChange(rebuild);
     surface.add(params, "tubeRadius", 0.001, 0.3).onChange(rebuild);
     surface.add(params, "sides", 3, 64, 1).name("tube sides").onChange(rebuild);
     surface.add(params, "slices", 3, 128, 1).name("revolution slices").onChange(rebuild);
-    surface.addColor(params, "baseColor").onChange(updateLight);
     surface.addColor(params, "background");
 
     const frameFolder = gui.addFolder("Frenet frames");
@@ -204,28 +193,7 @@ export async function createCurvesExperiment(canvas: HTMLCanvasElement, guiConta
     frameFolder.add(params, "frameLength", 0.01, 0.5).onChange(rebuild);
     for (const key of ["tangent", "normal", "binormal"] as const) frameFolder.addColor(params, key).onChange(rebuild);
 
-    const light = gui.addFolder("Light").close();
-    for (const key of ["lightX", "lightY", "lightZ"] as const) light.add(params, key, -10, 10).onChange(updateLight);
-    light.addColor(params, "lightColor").onChange(updateLight);
-    light.add(params, "intensity", 0, 3).onChange(updateLight);
-    light.add(params, "ambient", 0, 1).onChange(updateLight);
-
-    const view = gui.addFolder("Camera").close();
-    view.add(params, "fov", 15, 100).onChange(updateLens);
-    view.add(params, "near", 0.01, 1).onChange(updateLens);
-    view.add(params, "far", 10, 100000).onChange(updateLens);
-    for (const key of ["rotateSpeed", "zoomSpeed", "panSpeed"] as const) view.add(controls, key, 0, 20);
-    view.add(controls, "enableDamping");
-    view.add(controls, "dampingFactor", 0.01, 1);
-    view.add({
-        reset: () => {
-            controls.setTarget(0, 0, 0);
-            camera.setPosition(0, 0, 3).lookAt(0, 0, 0);
-        },
-    }, "reset").name("Reset camera");
-
-    selectCurve();
-    updateLight();
+    await loadFile();
 
     // ---- loop ----
     let raf = 0;
